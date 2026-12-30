@@ -5,33 +5,39 @@ compile_error!("wintop requires Windows.");
 mod activity;
 #[cfg(windows)]
 mod monitor;
+#[cfg(windows)]
+mod trace;
 
 #[cfg(windows)]
 fn main() -> std::io::Result<()> {
     use std::io::{Error, ErrorKind, IsTerminal};
-    match std::env::args_os()
-        .nth(1)
-        .as_deref()
-        .and_then(|arg| arg.to_str())
-    {
+    let mut args = std::env::args().skip(1);
+    let target = args.next();
+    if args.next().is_some() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "quote app names containing spaces",
+        ));
+    }
+    match target.as_deref() {
         Some("--version" | "-V") => println!("wintop {}", env!("CARGO_PKG_VERSION")),
         Some("--help" | "-h") => println!(
-            "wintop [--help | --version]\nStart without arguments to open the interactive Windows process monitor."
+            "wintop [app]\nExamples: wintop chrome, wintop \"Microsoft Edge\", wintop pwsh.exe\nRun as administrator for per-CPU and network tracing. Omit app for the system view."
         ),
-        Some(_) => {
+        Some(name) if name.starts_with('-') || name.trim().is_empty() => {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
-                "unknown option (see --help)",
+                "expected an app name (see --help)",
             ));
         }
-        None => {
+        _ => {
             if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
                 return Err(Error::other(
                     "open wintop in an interactive Windows terminal",
                 ));
             }
             let mut terminal = ratatui::init();
-            let result = monitor::run(&mut terminal);
+            let result = monitor::run(&mut terminal, target);
             ratatui::restore();
             result?;
         }

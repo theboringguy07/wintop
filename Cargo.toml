@@ -8,4 +8,4 @@ description = "An interactive Windows process monitor for the terminal"
 crossterm = "0.28"
 ratatui = "0.29"
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
-windows = { version = "0.57", features = ["Win32_System_Performance"] }
+windows = { version = "0.57", features = ["Win32_System_Performance", "Win32_System_Diagnostics_Etw", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Time", "Win32_Storage_FileSystem"] }

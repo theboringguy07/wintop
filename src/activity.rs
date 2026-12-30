@@ -53,7 +53,7 @@ impl Activity {
         }
     }
 
-    pub fn refresh(&mut self) {
+    pub fn refresh(&mut self, group: Option<&std::collections::HashSet<u32>>) {
         self.network = None;
         self.disk = None;
         self.gpu = None;
@@ -93,7 +93,15 @@ impl Activity {
         // Combine processes on the same adapter and engine before choosing the busiest.
         let mut totals = HashMap::new();
         visit(self.engines, |name, usage| {
-            if let Some((_, engine)) = name.split_once("_luid_") {
+            if let Some((process, engine)) = name.split_once("_luid_") {
+                if let Some(pids) = group
+                    && !process
+                        .strip_prefix("pid_")
+                        .and_then(|id| id.parse().ok())
+                        .is_some_and(|id: u32| pids.contains(&id))
+                {
+                    return;
+                }
                 *totals.entry(engine.to_owned()).or_insert(0.0) += usage;
             }
         });

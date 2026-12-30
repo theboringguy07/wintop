@@ -62,8 +62,12 @@ fn dotted_trace(
         .collect()
 }
 
-fn draw_history(frame: &mut Frame, area: Rect, history: &VecDeque<Sample>) {
-    let labels = ["CPU", "RAM", "DISK", "GPU", "NET"];
+fn draw_history(frame: &mut Frame, area: Rect, history: &VecDeque<Sample>, focused: bool) {
+    let labels = if focused {
+        ["CPU", "RAM", "GPU", "IN", "OUT"]
+    } else {
+        ["CPU", "RAM", "DISK", "GPU", "NET"]
+    };
     let colors = [
         Color::LightGreen,
         Color::Cyan,
@@ -71,7 +75,7 @@ fn draw_history(frame: &mut Frame, area: Rect, history: &VecDeque<Sample>) {
         Color::Magenta,
         Color::LightBlue,
     ];
-    let margin = 11;
+    let margin = if focused { 16 } else { 11 };
     let width = usize::from(area.width).saturating_sub(margin);
     if width == 0 {
         return;
@@ -84,17 +88,32 @@ fn draw_history(frame: &mut Frame, area: Rect, history: &VecDeque<Sample>) {
         if height == 0 {
             break;
         }
-        let trace = dotted_trace(history, metric, 100.0, width, height);
+        let traffic = focused && metric >= 3;
+        let scale = if traffic {
+            let peak = history
+                .iter()
+                .filter_map(|sample| sample[metric])
+                .fold(1.0, f64::max);
+            let unit = 10f64.powf(peak.log10().floor());
+            (peak / unit).ceil() * unit
+        } else {
+            100.0
+        };
+        let trace = dotted_trace(history, metric, scale, width, height);
         for (row, dots) in trace.into_iter().enumerate() {
             let name = if row == 0 { *label } else { "" };
             let tick = if row == 0 {
-                "100%"
+                if traffic { rate(scale) } else { "100%".into() }
             } else if row == height - 1 {
-                "0"
+                "0".into()
             } else if height >= 3 && row == height / 2 && height % 2 == 1 {
-                "50%"
+                if traffic {
+                    rate(scale / 2.0)
+                } else {
+                    "50%".into()
+                }
             } else {
-                ""
+                String::new()
             };
             let edge = if row == 0 {
                 "┌"
@@ -181,7 +200,11 @@ enum Sort {
     Memory,
     Name,
 }
+mod focus;
+mod search;
 struct App {
+    search: Option<search::Search>,
+    focus: Option<focus::Focus>,
     history: VecDeque<Sample>,
     sys: System,
     activity: crate::activity::Activity,
@@ -196,6 +219,8 @@ struct App {
 impl App {
     fn new() -> Self {
         Self {
+            search: None,
+            focus: None,
             history: VecDeque::with_capacity(HISTORY),
             sys: System::new(),
             activity: crate::activity::Activity::new(),
@@ -219,20 +244,37 @@ impl App {
             self.sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
-                ProcessRefreshKind::nothing().with_cpu().with_memory(),
+                ProcessRefreshKind::nothing()
+                    .with_cpu()
+                    .with_memory()
+                    .with_exe(sysinfo::UpdateKind::OnlyIfNotSet)
+                    .with_disk_usage(),
             );
+            if let Some(name) = self.search.as_mut().and_then(|s| s.resolve(&self.sys)) {
+                self.history.clear();
+                self.focus = Some(focus::Focus::new(name));
+                self.search = None;
+            }
             if self.history.len() == HISTORY {
                 self.history.pop_front();
             }
-            self.activity.refresh();
+            if let Some(focus) = &mut self.focus {
+                focus.refresh(&self.sys, &mut self.activity);
+                self.history.push_back(focus.sample());
+            } else {
+                self.activity.refresh(None);
 
-            self.history.push_back([
-                Some(self.sys.global_cpu_usage().into()),
-                Some(100.0 * self.sys.used_memory() as f64 / self.sys.total_memory().max(1) as f64),
-                self.activity.disk,
-                self.activity.gpu,
-                self.activity.network.as_ref().map(|n| n.percent()),
-            ]);
+                self.history.push_back([
+                    Some(self.sys.global_cpu_usage().into()),
+                    Some(
+                        100.0 * self.sys.used_memory() as f64
+                            / self.sys.total_memory().max(1) as f64,
+                    ),
+                    self.activity.disk,
+                    self.activity.gpu,
+                    self.activity.network.as_ref().map(|n| n.percent()),
+                ]);
+            }
         }
         let query = self.query.to_lowercase();
         let mut rows: Vec<_> = self
@@ -241,6 +283,7 @@ impl App {
             .values()
             .filter(|p| {
                 p.pid().as_u32() != 0
+                    && self.focus.as_ref().is_none_or(|f| f.matches(p))
                     && (p.name().to_string_lossy().to_lowercase().contains(&query)
                         || p.pid().to_string().contains(&query))
             })
@@ -264,83 +307,94 @@ impl App {
         });
     }
     fn draw(&mut self, frame: &mut Frame) {
+        if let Some(search) = &self.search {
+            return search.draw(frame);
+        }
         let [content, footer] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(2)]).areas(frame.area());
         let [left, body] =
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
                 .areas(content);
+        let height = self
+            .focus
+            .as_ref()
+            .map_or(6, |f| f.height(left, self.sys.cpus().len()));
         let [summary, charts] = Layout::vertical([
-            Constraint::Length(6.min(left.height.saturating_sub(5))),
+            Constraint::Length(height.min(left.height.saturating_sub(5))),
             Constraint::Fill(1),
         ])
         .areas(left);
-        draw_history(frame, charts, &self.history);
-        let used = self.sys.used_memory() as f64;
-        let total = self.sys.total_memory() as f64;
-        let ram = 100.0 * used / total.max(1.0);
-        let gib = 1_073_741_824.0;
-        let minutes = System::uptime() / 60;
-        let count =
-            self.sys.processes().len() - usize::from(self.sys.process(Pid::from_u32(0)).is_some());
-        let memory = format!("  {:.1} / {:.1} GiB", used / gib, total / gib);
-        let [metrics, status] =
-            Layout::vertical([Constraint::Length(5), Constraint::Length(1)]).areas(summary);
-        let meters = metrics;
-        let width = usize::from(meters.width);
-        let bar_width = if width >= memory.len() + 18 {
-            width - memory.len()
+        draw_history(frame, charts, &self.history, self.focus.is_some());
+        if let Some(focus) = &self.focus {
+            focus.draw(frame, summary);
         } else {
-            width
-        };
-        let cpu_bar = usage_bar("CPU ", self.sys.global_cpu_usage().into(), bar_width);
-        let mut ram_bar = usage_bar("RAM ", ram, bar_width);
-        if bar_width < width {
-            ram_bar.push_span(memory);
-        }
-        let meter = |label: &'static str, value: Option<f64>| match value {
-            Some(percent) => usage_bar(label, percent, bar_width),
-            None => Line::from(format!("{label}   N/A")),
-        };
-        let mut network = meter("NET ", self.activity.network.as_ref().map(|n| n.percent()));
-        if let Some(n) = &self.activity.network {
-            let rates = format!("  ↓{} ↑{}", rate(n.down), rate(n.up.unwrap_or_default()));
-            if width >= rates.chars().count() + 18 {
-                network = usage_bar(
-                    "NET ",
-                    n.percent(),
-                    bar_width.min(width - rates.chars().count()),
-                );
-                network.push_span(rates);
+            let used = self.sys.used_memory() as f64;
+            let total = self.sys.total_memory() as f64;
+            let ram = 100.0 * used / total.max(1.0);
+            let gib = 1_073_741_824.0;
+            let minutes = System::uptime() / 60;
+            let count = self.sys.processes().len()
+                - usize::from(self.sys.process(Pid::from_u32(0)).is_some());
+            let memory = format!("  {:.1} / {:.1} GiB", used / gib, total / gib);
+            let [metrics, status] =
+                Layout::vertical([Constraint::Length(5), Constraint::Length(1)]).areas(summary);
+            let meters = metrics;
+            let width = usize::from(meters.width);
+            let bar_width = if width >= memory.len() + 18 {
+                width - memory.len()
+            } else {
+                width
+            };
+            let cpu_bar = usage_bar("CPU ", self.sys.global_cpu_usage().into(), bar_width);
+            let mut ram_bar = usage_bar("RAM ", ram, bar_width);
+            if bar_width < width {
+                ram_bar.push_span(memory);
             }
+            let meter = |label: &'static str, value: Option<f64>| match value {
+                Some(percent) => usage_bar(label, percent, bar_width),
+                None => Line::from(format!("{label}   N/A")),
+            };
+            let mut network = meter("NET ", self.activity.network.as_ref().map(|n| n.percent()));
+            if let Some(n) = &self.activity.network {
+                let rates = format!("  ↓{} ↑{}", rate(n.down), rate(n.up.unwrap_or_default()));
+                if width >= rates.chars().count() + 18 {
+                    network = usage_bar(
+                        "NET ",
+                        n.percent(),
+                        bar_width.min(width - rates.chars().count()),
+                    );
+                    network.push_span(rates);
+                }
+            }
+            let details = format!(
+                "wintop   {count} processes   Uptime {}d {:02}h {:02}m   {} logical CPUs",
+                minutes / 1440,
+                minutes / 60 % 24,
+                minutes % 60,
+                self.sys.cpus().len()
+            );
+            frame.render_widget(
+                Paragraph::new(vec![
+                    cpu_bar,
+                    ram_bar,
+                    meter("DISK", self.activity.disk),
+                    meter("GPU ", self.activity.gpu),
+                    network,
+                ]),
+                meters,
+            );
+            let details = if details.len() > width {
+                format!(
+                    "wintop  {count} procs  {} CPUs  up {}h {}m",
+                    self.sys.cpus().len(),
+                    minutes / 60,
+                    minutes % 60
+                )
+            } else {
+                details
+            };
+            frame.render_widget(Paragraph::new(details), status);
         }
-        let details = format!(
-            "wintop   {count} processes   Uptime {}d {:02}h {:02}m   {} logical CPUs",
-            minutes / 1440,
-            minutes / 60 % 24,
-            minutes % 60,
-            self.sys.cpus().len()
-        );
-        frame.render_widget(
-            Paragraph::new(vec![
-                cpu_bar,
-                ram_bar,
-                meter("DISK", self.activity.disk),
-                meter("GPU ", self.activity.gpu),
-                network,
-            ]),
-            meters,
-        );
-        let details = if details.len() > width {
-            format!(
-                "wintop  {count} procs  {} CPUs  up {}h {}m",
-                self.sys.cpus().len(),
-                minutes / 60,
-                minutes % 60
-            )
-        } else {
-            details
-        };
-        frame.render_widget(Paragraph::new(details), status);
         let cores = self.sys.cpus().len().max(1) as f32;
         let rows = self
             .visible
@@ -386,7 +440,12 @@ impl App {
             )
         } else {
             format!(
-                "↑↓ select  C CPU  M memory  N name  / search  F9 end  Q quit\n{}{}",
+                "↑↓ select  {}  C CPU  M memory  N name  / search  F9 end  Q quit\n{}{}",
+                if self.focus.is_some() {
+                    "Esc all  PgUp/Dn cores"
+                } else {
+                    "Enter app"
+                },
                 if self.query.is_empty() {
                     String::new()
                 } else {
@@ -397,7 +456,32 @@ impl App {
         };
         frame.render_widget(Paragraph::new(footer_text), footer);
     }
+    fn open_app(&mut self, name: String) {
+        self.search = None;
+        self.query.clear();
+        let mut focus = focus::Focus::new(name);
+        focus.refresh(&self.sys, &mut self.activity);
+        self.history.clear();
+        self.history.push_back(focus.sample());
+        self.focus = Some(focus);
+        self.rebuild(false);
+    }
     fn key(&mut self, code: KeyCode) -> bool {
+        if let Some(search) = &mut self.search {
+            match code {
+                KeyCode::Up => search.index = search.index.saturating_sub(1),
+                KeyCode::Down => search.down(),
+                KeyCode::Enter => {
+                    if let Some(name) = search.selected() {
+                        self.open_app(name);
+                    }
+                }
+                KeyCode::Esc => self.search = None,
+                KeyCode::Char('q' | 'Q') => return false,
+                _ => {}
+            }
+            return true;
+        }
         if let Some((pid, started, _)) = &self.confirm {
             if matches!(code, KeyCode::Char('y' | 'Y')) {
                 let killed = self
@@ -431,6 +515,23 @@ impl App {
         } else {
             match code {
                 KeyCode::Char('q' | 'Q') => return false,
+                KeyCode::Enter if self.focus.is_none() => {
+                    if let Some(p) = self.selected() {
+                        self.open_app(p.name().to_string_lossy().into_owned());
+                    }
+                }
+                KeyCode::Esc if self.focus.is_some() => {
+                    self.history.clear();
+                    self.focus = None;
+                    self.query.clear();
+                    self.activity.refresh(None);
+                    self.rebuild(false);
+                }
+                KeyCode::PageDown | KeyCode::PageUp if self.focus.is_some() => {
+                    if let Some(f) = &mut self.focus {
+                        f.page(code == KeyCode::PageDown);
+                    }
+                }
                 KeyCode::Up => self.table.select_previous(),
                 KeyCode::Down if !self.visible.is_empty() => self.table.select(Some(
                     (self.table.selected().unwrap_or(0) + 1).min(self.visible.len() - 1),
@@ -459,8 +560,9 @@ impl App {
         true
     }
 }
-pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
+pub fn run(terminal: &mut DefaultTerminal, target: Option<String>) -> io::Result<()> {
     let mut app = App::new();
+    app.search = target.map(search::Search::new);
     let mut deadline = Instant::now();
     loop {
         if Instant::now() >= deadline {
@@ -487,6 +589,32 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn resolves_running_executable_and_returns_to_system_view() {
+        let mut app = App::new();
+        app.rebuild(true);
+        let pid = Pid::from_u32(std::process::id());
+        let exe = app
+            .sys
+            .process(pid)
+            .unwrap()
+            .name()
+            .to_string_lossy()
+            .to_lowercase();
+        let stem = exe.trim_end_matches(".exe");
+        for input in [exe.clone(), stem.to_uppercase(), format!("“{stem}”")] {
+            let mut search = search::Search::new(input);
+            assert_eq!(search.resolve(&app.sys).as_ref(), Some(&exe));
+        }
+        app.table
+            .select(app.visible.iter().position(|id| *id == pid));
+        app.key(KeyCode::Enter);
+        assert!(app.focus.is_some());
+        assert!(app.visible.contains(&pid));
+        app.key(KeyCode::Esc);
+        assert!(app.focus.is_none());
+    }
 
     #[test]
     fn dots_preserve_gaps_and_distinguish_small_changes() {
