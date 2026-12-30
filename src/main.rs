@@ -2,6 +2,8 @@
 compile_error!("wintop requires Windows.");
 
 #[cfg(windows)]
+mod activity;
+#[cfg(windows)]
 mod monitor;
 
 #[cfg(windows)]
