@@ -2,6 +2,8 @@
 name = "wintop"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/theboringguy07/wintop"
 description = "An interactive Windows process monitor for the terminal"
 
 [target.'cfg(windows)'.dependencies]
