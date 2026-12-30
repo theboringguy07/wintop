@@ -1,6 +1,7 @@
 name: Publish to crates.io
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - 'v[0-9]*'
@@ -11,9 +12,7 @@ permissions:
 
 jobs:
   verify:
-    outputs:
-      version: ${{ steps.release.outputs.version }}
-    if: github.event.deleted == false
+    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -22,7 +21,6 @@ jobs:
           persist-credentials: false
 
       - name: Verify release tag and main branch
-        id: release
         shell: pwsh
         run: |
           git merge-base --is-ancestor HEAD origin/main
@@ -31,14 +29,12 @@ jobs:
           $package = $metadata.packages | Where-Object name -eq 'wintop'
           if (!$package) { throw 'Missing wintop package.' }
           $version = $package.version
-          if ($env:GITHUB_REF_NAME -cnotin @($version, "v$version")) {
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_NAME -cnotin @($version, "v$version")) {
             throw "Tag must match Cargo.toml version $version."
           }
           if (!$package.license -and !$package.license_file) {
             throw 'Set license or license-file in Cargo.toml before publishing.'
           }
-
-          "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Test on Windows
         run: cargo test --locked --release
@@ -51,7 +47,12 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify the crate without uploading
+        if: github.event_name == 'workflow_dispatch'
+        run: cargo publish --dry-run --locked --registry crates-io
+
       - name: Publish wintop
+        if: github.event_name == 'push'
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
