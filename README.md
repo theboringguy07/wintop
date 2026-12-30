@@ -1,54 +1,75 @@
 # wintop
 
-A Windows-only, keyboard-driven process monitor written in Rust. The dashboard refreshes each second. CPU percentages use total machine capacity, and the memory column shows working set in MiB.
+**wintop** is a keyboard-driven system and process monitor for Windows, written in Rust. Watch CPU, memory, disk, GPU, and network activity alongside a live process list, all in one terminal window.
 
-## Run locally
+The dashboard refreshes every second. The left pane shows current usage and a minute of history. The right pane lists running processes by name, process ID (PID), CPU usage, and memory.
 
-In a Windows terminal with Rust and the MSVC build tools installed, run `cargo run --release --locked`. The portable binary is `target/release/wintop.exe`.
+## Installation
 
-Use the arrow keys to select a process. C, M and N sort by CPU, memory and name. Press / to filter by name or PID, Enter to keep the filter, or Esc in the search field to clear it. F9 opens an end-process confirmation. Press Q or Ctrl+C to quit.
+### Cargo
 
-## Publish to crates.io
-
-Set the GitHub Actions secret `CARGO_REGISTRY_TOKEN`. Push a tag such as `v0.1.0` on a commit from `main` matching the version in `Cargo.toml`. The workflow tests on Windows and publishes to crates.io.
-
-## Submit to WinGet locally
-
-For each release, build the tagged source with `cargo build --locked --release --target x86_64-pc-windows-msvc` and attach `target/x86_64-pc-windows-msvc/release/wintop.exe` to a public GitHub Release. Version 0.1.0 already has a published executable.
-
-Clone your fork of Microsoft’s winget-pkgs repository once. These PowerShell commands use a sparse checkout to keep the working tree small.
+With [Rust and Cargo](https://rustup.rs/) installed on Windows, install the [wintop crate](https://crates.io/crates/wintop) and launch it from your terminal.
 
 ```powershell
-cd D:\Projects
-git clone --filter=blob:none --sparse https://github.com/theboringguy07/winget-pkgs.git
-cd winget-pkgs
-git remote add upstream https://github.com/microsoft/winget-pkgs.git
-git sparse-checkout set manifests/t/theboringguy07/wintop
+cargo install wintop --locked
+wintop
 ```
 
-For each version, start from a clean checkout. Download the published asset so the manifest hashes exactly what users will install.
+### Portable executable
+
+Download [wintop.exe for Windows x64](https://github.com/theboringguy07/wintop/releases/latest/download/wintop.exe). Open PowerShell in the download folder and run the executable.
 
 ```powershell
-cd D:\Projects\winget-pkgs
-$version = '0.1.0'
-$tag = "v$version"
-$repo = 'theboringguy07/wintop'
-$dir = "manifests/t/theboringguy07/wintop/$version"
-$exe = Join-Path $env:TEMP "wintop-$version.exe"
-git fetch upstream master
-git switch -c "wintop-$version" upstream/master
-Invoke-WebRequest "https://github.com/$repo/releases/download/$tag/wintop.exe" -OutFile $exe -ErrorAction Stop
-..\wintop\scripts\New-WinGetManifest.ps1 -Version $version -Tag $tag -Repository $repo -Executable $exe -OutputDirectory $dir
-winget validate --manifest $dir
+.\wintop.exe
 ```
 
-After validation succeeds, review the YAML, then push the branch to your fork.
+## Usage
 
-```powershell
-git add -- $dir
-git diff --cached
-git commit -m "New version: theboringguy07.wintop $version"
-git push -u origin "wintop-$version"
-```
+Run `wintop` in an interactive terminal. The process list starts with the highest CPU usage first.
 
-Open a pull request from the pushed branch into `microsoft/winget-pkgs:master`. Follow the [WinGet submission guide](https://learn.microsoft.com/en-us/windows/package-manager/package/repository) and check the validation results on the pull request.
+To find the Chrome process using the most memory, press `/`, type `chrome`, press `Enter`, then press `M`. Use the arrow keys to follow a process as the table updates. To show all processes again, press `/` and then `Esc`.
+
+### Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | Select a process |
+| `C` | Sort by CPU usage, highest first |
+| `M` | Sort by memory usage, highest first |
+| `N` | Sort by executable name |
+| `/` | Filter by name or PID as you type |
+| `Enter` | Keep the filter and return to the process list |
+| `Esc` | Clear the filter while editing it |
+| `F9` | Ask to end the selected process |
+| `Y` / `N` | Confirm or cancel the end-process prompt |
+| `Q` / `Ctrl+C` | Quit from the process list |
+
+Ending a process can discard unsaved work. Check the selected PID before confirming, especially when several processes share a name.
+
+### Reading the dashboard
+
+The dotted charts show the newest sample on the right. Each chart uses a 0–100% scale. Filtering the process list keeps the charts system-wide.
+
+| Meter | What it measures |
+| --- | --- |
+| CPU | Total processor usage across all logical CPUs |
+| RAM | Physical memory in use as a share of installed memory |
+| DISK | Average active time across physical disks |
+| GPU | Utilization of the busiest GPU engine |
+| NET | The busiest adapter’s higher download or upload rate as a percentage of its link speed |
+
+In the process list, **CPU %** is the process’s share of total CPU capacity. On a machine with eight logical CPUs, one fully occupied logical CPU accounts for about 12.5%. **MiB** shows the process’s working set in mebibytes.
+
+`N/A` means Windows has yet to provide a usable sample for that meter. Widen the terminal to see additional details such as download and upload speeds.
+
+### Command-line options
+
+| Command | Action |
+| --- | --- |
+| `wintop` | Open the dashboard |
+| `wintop --help` or `wintop -h` | Show command-line help |
+| `wintop --version` or `wintop -V` | Print the installed version |
+
+## License
+
+[MIT](https://github.com/theboringguy07/wintop/blob/main/LICENSE)
