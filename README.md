@@ -8,10 +8,8 @@ In a Windows terminal with Rust and the MSVC build tools installed, run `cargo r
 
 Use the arrow keys to select a process. C, M and N sort by CPU, memory and name. Press / to filter by name or PID, Enter to keep the filter, or Esc in the search field to clear it. F9 opens an end-process confirmation. Press Q or Ctrl+C to quit.
 
-## Release through WinGet
+## Release through crates.io and WinGet
 
-Build on Windows with `cargo build --release --locked --target x86_64-pc-windows-msvc`. Attach `target/x86_64-pc-windows-msvc/release/wintop.exe` to a versioned public release. Use its permanent, version-specific URL and compute the SHA-256 of that exact file with `Get-FileHash .\wintop.exe -Algorithm SHA256`.
+Set the GitHub Actions repository secrets `CARGO_REGISTRY_TOKEN` for crates.io and `WINGET_TOKEN` for WinGet Create. Use a [classic GitHub token with the `public_repo` scope](https://github.com/microsoft/winget-create/blob/main/doc/token.md). The GitHub release asset must be publicly downloadable.
 
-Create the manifest with your chosen publisher, package identifier, license, release URL and checksum. Set the architecture to `x64`, installer type to `portable`, and command to `wintop`. Validate the manifest with `winget validate --manifest <manifest-directory>`, test a local installation, then submit it to the WinGet community repository.
-
-[Microsoft's manifest guide](https://learn.microsoft.com/en-us/windows/package-manager/package/manifest)
+Push a version tag such as `v0.1.0` on a commit from `main` matching the version in `Cargo.toml`. After Windows tests pass, separate jobs publish the crate and attach the portable x64 `wintop.exe` to a GitHub Release. WinGet Create submits a manifest for `theboringguy07.wintop` to Microsoft for review. If one job fails, retry only failed jobs to avoid repeating a successful submission.

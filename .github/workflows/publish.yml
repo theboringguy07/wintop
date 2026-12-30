@@ -1,4 +1,4 @@
-name: Publish to crates.io
+name: Publish to crates.io and WinGet
 
 on:
   push:
@@ -10,7 +10,9 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  verify:
+    outputs:
+      version: ${{ steps.release.outputs.version }}
     if: github.event.deleted == false
     runs-on: windows-latest
     steps:
@@ -20,6 +22,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify release tag and main branch
+        id: release
         shell: pwsh
         run: |
           git merge-base --is-ancestor HEAD origin/main
@@ -35,8 +38,18 @@ jobs:
             throw 'Set license or license-file in Cargo.toml before publishing.'
           }
 
+          "version=$version" >> $env:GITHUB_OUTPUT
+
       - name: Test on Windows
         run: cargo test --locked --release
+
+  crates:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Publish wintop
         env:
@@ -44,3 +57,54 @@ jobs:
         run: |
           if (!$env:CARGO_REGISTRY_TOKEN) { throw 'Set the CARGO_REGISTRY_TOKEN repository secret.' }
           cargo publish --locked --registry crates-io
+
+  winget:
+    needs: verify
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    concurrency: winget-${{ needs.verify.outputs.version }}
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build the portable x64 executable
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+
+      - name: Publish GitHub Release and retrieve the public asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $exe = 'target/x86_64-pc-windows-msvc/release/wintop.exe'
+          # Reuse the original binary when retrying a failed submission.
+          $assets = gh release view $tag --json assets --jq '.assets[].name' 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag $exe --verify-tag --title "wintop $env:VERSION" --generate-notes
+          } elseif ($assets -notcontains 'wintop.exe') {
+            gh release upload $tag $exe
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to publish release asset.' }
+          gh release download $tag --pattern wintop.exe --dir target/published
+
+      - name: Generate portable WinGet manifest
+        run: |
+          ./.github/workflows/New-WinGetManifest.ps1 -Version $env:VERSION -Tag $env:GITHUB_REF_NAME -Repository $env:GITHUB_REPOSITORY -Executable target/published/wintop.exe -OutputDirectory target/winget
+
+      - name: Download Microsoft WinGet Create
+        run: |
+          Invoke-WebRequest https://github.com/microsoft/winget-create/releases/download/v1.28.1.0/wingetcreate.exe -OutFile target/wingetcreate.exe
+          if ((Get-FileHash target/wingetcreate.exe).Hash -ne '63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413') {
+            throw 'WinGet Create checksum mismatch.'
+          }
+
+      - name: Submit manifest to microsoft/winget-pkgs
+        env:
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          DOTNET_ROLL_FORWARD: Major
+        run: |
+          if (!$env:WINGET_CREATE_GITHUB_TOKEN) { throw 'Set the WINGET_TOKEN repository secret.' }
+          ./target/wingetcreate.exe submit --no-open --prtitle "theboringguy07.wintop $env:VERSION" target/winget/theboringguy07.wintop.yaml
